@@ -81,21 +81,28 @@ class AIReplyEngine:
             return None
 
     def _is_dashscope_api(self, settings: dict) -> bool:
-        """判断是否为DashScope API - 只有选择自定义模型时才使用"""
-        model_name = settings.get('model_name', '')
-        base_url = settings.get('base_url', '')
+        """判断是否为 DashScope「应用」专用接口
 
-        is_custom_model = model_name.lower() in ['custom', '自定义', 'dashscope', 'qwen-custom']
-        is_dashscope_url = 'dashscope.aliyuncs.com' in base_url
-
-        logger.info(f"API类型判断: model_name={model_name}, is_custom_model={is_custom_model}, is_dashscope_url={is_dashscope_url}")
-
-        return is_custom_model and is_dashscope_url
+        通用原则：只按 base_url 判断，不看模型名。
+        只有当用户填的是 DashScope 应用端点（.../apps/{app_id}）时才走这条特殊链路；
+        普通的 OpenAI 兼容端点（含 dashscope compatible-mode）一律走标准 /chat/completions。
+        """
+        base_url = (settings.get('base_url') or '').strip()
+        is_app_endpoint = '/apps/' in base_url
+        logger.info(f"DashScope 判断: base_url={base_url}, is_app_endpoint={is_app_endpoint}")
+        return is_app_endpoint
 
     def _is_gemini_api(self, settings: dict) -> bool:
-        """判断是否为Gemini API (通过模型名称)"""
-        model_name = settings.get('model_name', '').lower()
-        return 'gemini' in model_name
+        """判断是否为 Gemini 原生接口
+
+        通用原则：只按 base_url 判断，不看模型名。
+        走 OpenAI 兼容层的 gemini 模型（例如自建中转）不会被误判。
+        """
+        base_url = (settings.get('base_url') or '').strip().lower()
+        return (
+            'generativelanguage.googleapis.com' in base_url
+            or 'makersuite.google.com' in base_url
+        )
 
     def _call_dashscope_api(self, settings: dict, messages: list, max_tokens: int = 100, temperature: float = 0.7) -> str:
         """调用DashScope API"""
@@ -219,24 +226,92 @@ class AIReplyEngine:
             logger.error(f"Gemini API 响应格式错误: {result} - {e}")
             raise Exception(f"Gemini API 响应格式错误: {result}")
 
-    def _call_openai_api(self, client: OpenAI, settings: dict, messages: list, max_tokens: int = 100, temperature: float = 0.7) -> str:
-        """调用OpenAI兼容API"""
+    # 回复 token 预算。推理模型会把预算先花在 thinking 上，
+    # 100 这种小值会导致 content 为空、消息发不出去（线上踩过）。
+    DEFAULT_MAX_TOKENS = 800
+    MAX_MAX_TOKENS = 4096
+
+    def _get_max_tokens(self, settings: dict) -> int:
+        """回复预算：优先账号设置，其次环境变量 AI_MAX_TOKENS，最后默认值"""
+        raw = settings.get('max_tokens')
+        if raw:
+            try:
+                return max(64, int(raw))
+            except (TypeError, ValueError):
+                pass
         try:
-            logger.info(f"调用OpenAI API: model={settings['model_name']}, base_url={settings.get('base_url', 'default')}")
-            response = client.chat.completions.create(
-                model=settings['model_name'],
-                messages=messages,
-                max_tokens=max_tokens,
-                temperature=temperature
-            )
-            return response.choices[0].message.content.strip()
-        except Exception as e:
-            logger.error(f"OpenAI API调用失败: {e}")
-            # 如果有详细的错误信息，打印出来
-            if hasattr(e, 'response'):
-                logger.error(f"响应状态码: {getattr(e.response, 'status_code', 'unknown')}")
-                logger.error(f"响应内容: {getattr(e.response, 'text', 'unknown')}")
-            raise
+            return max(64, int(os.getenv('AI_MAX_TOKENS', self.DEFAULT_MAX_TOKENS)))
+        except (TypeError, ValueError):
+            return self.DEFAULT_MAX_TOKENS
+
+    def _call_openai_api(self, client: OpenAI, settings: dict, messages: list, max_tokens: int = None, temperature: float = 0.7) -> str:
+        """调用 OpenAI 兼容 API
+
+        注意 reasoning 模型（deepseek-r1/v4、o1/o3、qwen-thinking 等）：
+        它们会先消耗 token 生成 reasoning_content，预算给小了 content 会是空的，
+        表现就是日志里「AI回复生成成功: (空)」然后消息发不出去。
+        所以这里给足预算，并在 content 为空时自动加倍重试。
+        """
+        budget = int(max_tokens or self._get_max_tokens(settings))
+        last_err = None
+
+        for attempt in range(1, 4):
+            try:
+                logger.info(
+                    f"调用OpenAI API: model={settings['model_name']}, "
+                    f"base_url={settings.get('base_url', 'default')}, "
+                    f"max_tokens={budget} (第{attempt}次)"
+                )
+                response = client.chat.completions.create(
+                    model=settings['model_name'],
+                    messages=messages,
+                    max_tokens=budget,
+                    temperature=temperature
+                )
+                if not response.choices:
+                    raise ValueError("接口没有返回 choices")
+
+                choice = response.choices[0]
+                msg = choice.message
+                content = (getattr(msg, 'content', None) or '').strip()
+
+                if content:
+                    return content
+
+                # content 为空：多半是推理模型的 token 被思考过程吃光了
+                finish = getattr(choice, 'finish_reason', None)
+                reasoning = getattr(msg, 'reasoning_content', None)
+                if reasoning is None:
+                    extra = getattr(msg, 'model_extra', None) or {}
+                    reasoning = extra.get('reasoning_content')
+                reasoning = (reasoning or '').strip()
+
+                logger.warning(
+                    f"模型返回空内容 (finish_reason={finish}, reasoning长度={len(reasoning)}, "
+                    f"预算={budget})，准备加大预算重试"
+                )
+
+                if budget >= self.MAX_MAX_TOKENS:
+                    if reasoning:
+                        logger.warning("已达 token 上限，改用 thinking 内容兜底")
+                        return reasoning[:300]
+                    raise ValueError(
+                        f"模型返回空内容，且 finish_reason={finish}。"
+                        f"多半是 max_tokens 太小（推理模型会先吃掉预算），请把 AI_MAX_TOKENS 调大。"
+                    )
+                budget = min(budget * 2, self.MAX_MAX_TOKENS)
+
+            except Exception as e:
+                last_err = e
+                logger.error(f"OpenAI API调用失败 (第{attempt}次): {e}")
+                if hasattr(e, 'response'):
+                    logger.error(f"响应状态码: {getattr(e.response, 'status_code', 'unknown')}")
+                    logger.error(f"响应内容: {str(getattr(e.response, 'text', 'unknown'))[:500]}")
+                break
+
+        if last_err:
+            raise last_err
+        raise RuntimeError("AI 调用未返回内容")
 
     def is_ai_enabled(self, cookie_id: str) -> bool:
         """检查指定账号是否启用AI回复"""
@@ -391,14 +466,15 @@ class AIReplyEngine:
                 ]
 
                 reply = None # 初始化 reply 变量
+                reply_budget = self._get_max_tokens(settings)
 
                 if self._is_dashscope_api(settings):
                     logger.info(f"使用DashScope API生成回复")
-                    reply = self._call_dashscope_api(settings, messages, max_tokens=100, temperature=0.7)
+                    reply = self._call_dashscope_api(settings, messages, max_tokens=reply_budget, temperature=0.7)
                 
                 elif self._is_gemini_api(settings):
                     logger.info(f"使用Gemini API生成回复")
-                    reply = self._call_gemini_api(settings, messages, max_tokens=100, temperature=0.7)
+                    reply = self._call_gemini_api(settings, messages, max_tokens=reply_budget, temperature=0.7)
                 
                 else:
                     logger.info(f"使用OpenAI兼容API生成回复")
@@ -407,7 +483,12 @@ class AIReplyEngine:
                     if not client:
                         return None
                     logger.info(f"messages:{messages}")
-                    reply = self._call_openai_api(client, settings, messages, max_tokens=100, temperature=0.7)
+                    reply = self._call_openai_api(client, settings, messages, max_tokens=reply_budget, temperature=0.7)
+
+                reply = (reply or '').strip()
+                if not reply:
+                    logger.warning(f"AI 返回空内容，本次不发消息 (账号: {cookie_id})")
+                    return None
 
                 # 11. 保存AI回复到对话记录
                 self.save_conversation(chat_id, cookie_id, user_id, item_id, "assistant", reply, intent)

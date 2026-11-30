@@ -153,9 +153,9 @@ class DBManager:
             CREATE TABLE IF NOT EXISTS ai_reply_settings (
                 cookie_id TEXT PRIMARY KEY,
                 ai_enabled BOOLEAN DEFAULT FALSE,
-                model_name TEXT DEFAULT 'qwen-plus',
+                model_name TEXT DEFAULT '',
                 api_key TEXT,
-                base_url TEXT DEFAULT 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+                base_url TEXT DEFAULT '',
                 max_discount_percent INTEGER DEFAULT 10,
                 max_discount_amount INTEGER DEFAULT 100,
                 max_bargain_rounds INTEGER DEFAULT 3,
@@ -165,6 +165,22 @@ class DBManager:
                 FOREIGN KEY (cookie_id) REFERENCES cookies(id) ON DELETE CASCADE
             )
             ''')
+
+            # 商品 → 卡密 直连绑定表（付款后按绑定发货，优先级高于关键词规则）
+            cursor.execute('''
+            CREATE TABLE IF NOT EXISTS item_card_bindings (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                cookie_id TEXT NOT NULL,
+                item_id TEXT NOT NULL,
+                card_id INTEGER NOT NULL,
+                delivery_count INTEGER DEFAULT 1,
+                enabled BOOLEAN DEFAULT 1,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE(cookie_id, item_id)
+            )
+            ''')
+            cursor.execute('CREATE INDEX IF NOT EXISTS idx_item_card_bindings_item ON item_card_bindings(item_id)')
 
             # 创建AI对话历史表
             cursor.execute('''
@@ -339,6 +355,14 @@ class DBManager:
                 logger.info("正在为 item_info 表添加 multi_quantity_delivery 列...")
                 self._execute_sql(cursor, "ALTER TABLE item_info ADD COLUMN multi_quantity_delivery BOOLEAN DEFAULT FALSE")
                 logger.info("item_info 表 multi_quantity_delivery 列添加完成")
+
+            # 检查并添加 item_image 列（商品列表图片 / 编辑商品时保存图片地址）
+            try:
+                self._execute_sql(cursor, "SELECT item_image FROM item_info LIMIT 1")
+            except sqlite3.OperationalError:
+                logger.info("正在为 item_info 表添加 item_image 列...")
+                self._execute_sql(cursor, "ALTER TABLE item_info ADD COLUMN item_image TEXT DEFAULT ''")
+                logger.info("item_info 表 item_image 列添加完成")
 
             # 创建自动发货规则表
             cursor.execute('''
@@ -1789,9 +1813,10 @@ class DBManager:
         优先使用账号级别的设置，如果账号没有配置api_key/base_url/model_name，
         则从系统设置中读取全局AI配置作为默认值
         """
-        # 默认值常量，用于判断是否使用系统设置
-        DEFAULT_BASE_URL = 'https://dashscope.aliyuncs.com/compatible-mode/v1'
-        DEFAULT_MODEL = 'qwen-plus'
+        # 通用配置：不再假定任何服务商或模型。
+        # 账号字段为空时回落到系统设置；填了就用账号自己的。
+        DEFAULT_BASE_URL = ''
+        DEFAULT_MODEL = ''
         
         with self.lock:
             try:
@@ -1847,9 +1872,9 @@ class DBManager:
                 logger.error(f"获取AI回复设置失败: {e}")
                 return {
                     'ai_enabled': False,
-                    'model_name': 'qwen-plus',
+                    'model_name': '',
                     'api_key': '',
-                    'base_url': 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+                    'base_url': '',
                     'max_discount_percent': 10,
                     'max_discount_amount': 100,
                     'max_bargain_rounds': 3,
@@ -3300,6 +3325,165 @@ class DBManager:
             except Exception as e:
                 logger.error(f"根据关键字获取发货规则失败: {e}")
                 return []
+
+    # -------------------- 商品 → 卡密 直连绑定 --------------------
+    def set_item_card_binding(self, cookie_id: str, item_id: str, card_id: int,
+                              delivery_count: int = 1, enabled: bool = True) -> bool:
+        """把某个商品直接绑定到一个卡密（付款后按此发货，优先于关键词规则）"""
+        with self.lock:
+            try:
+                cursor = self.conn.cursor()
+                cursor.execute('''
+                INSERT INTO item_card_bindings (cookie_id, item_id, card_id, delivery_count, enabled, updated_at)
+                VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                ON CONFLICT(cookie_id, item_id) DO UPDATE SET
+                    card_id = excluded.card_id,
+                    delivery_count = excluded.delivery_count,
+                    enabled = excluded.enabled,
+                    updated_at = CURRENT_TIMESTAMP
+                ''', (cookie_id, item_id, card_id, delivery_count, 1 if enabled else 0))
+                self.conn.commit()
+                logger.info(f"商品 {item_id} 已绑定卡密 {card_id}")
+                return True
+            except Exception as e:
+                logger.error(f"设置商品卡密绑定失败: {e}")
+                return False
+
+    def delete_item_card_binding(self, cookie_id: str, item_id: str) -> bool:
+        """解除商品与卡密的绑定"""
+        with self.lock:
+            try:
+                cursor = self.conn.cursor()
+                cursor.execute(
+                    'DELETE FROM item_card_bindings WHERE cookie_id = ? AND item_id = ?',
+                    (cookie_id, item_id)
+                )
+                self.conn.commit()
+                return True
+            except Exception as e:
+                logger.error(f"解除商品卡密绑定失败: {e}")
+                return False
+
+    def get_item_card_binding(self, cookie_id: str, item_id: str) -> Optional[Dict]:
+        """取商品绑定的卡密，返回结构与发货规则一致，便于复用发货链路"""
+        with self.lock:
+            try:
+                import json as _json
+                cursor = self.conn.cursor()
+                cursor.execute('''
+                SELECT b.id, b.card_id, b.delivery_count, b.enabled,
+                       c.name, c.type, c.api_config, c.text_content, c.data_content,
+                       c.image_url, c.enabled, c.description, c.delay_seconds,
+                       c.is_multi_spec, c.spec_name, c.spec_value
+                FROM item_card_bindings b
+                JOIN cards c ON b.card_id = c.id
+                WHERE b.cookie_id = ? AND b.item_id = ?
+                  AND b.enabled = 1 AND c.enabled = 1
+                ''', (cookie_id, item_id))
+                row = cursor.fetchone()
+                if not row:
+                    return None
+
+                api_config = row[6]
+                if api_config:
+                    try:
+                        api_config = _json.loads(api_config)
+                    except (ValueError, TypeError):
+                        pass
+
+                return {
+                    'id': row[0],
+                    'binding_id': row[0],
+                    'keyword': f'[商品绑定]{row[4]}',
+                    'card_id': row[1],
+                    'delivery_count': row[2] or 1,
+                    'enabled': bool(row[3]),
+                    'description': '商品直连绑定',
+                    'delivery_times': None,
+                    'card_name': row[4],
+                    'card_type': row[5],
+                    'api_config': api_config,
+                    'text_content': row[7],
+                    'data_content': row[8],
+                    'image_url': row[9],
+                    'card_enabled': bool(row[10]),
+                    'card_description': row[11],
+                    'card_delay_seconds': row[12] or 0,
+                    'is_multi_spec': bool(row[13]) if row[13] is not None else False,
+                    'spec_name': row[14],
+                    'spec_value': row[15],
+                }
+            except Exception as e:
+                logger.error(f"获取商品卡密绑定失败: {e}")
+                return None
+
+    def get_all_item_card_bindings(self) -> List[Dict]:
+        """列出所有商品-卡密绑定（带卡密名称，供前端展示）"""
+        with self.lock:
+            try:
+                cursor = self.conn.cursor()
+                cursor.execute('''
+                SELECT b.cookie_id, b.item_id, b.card_id, b.delivery_count, b.enabled,
+                       c.name, c.type, c.enabled
+                FROM item_card_bindings b
+                LEFT JOIN cards c ON b.card_id = c.id
+                ORDER BY b.updated_at DESC
+                ''')
+                out = []
+                for row in cursor.fetchall():
+                    out.append({
+                        'cookie_id': row[0],
+                        'item_id': row[1],
+                        'card_id': row[2],
+                        'delivery_count': row[3],
+                        'enabled': bool(row[4]),
+                        'card_name': row[5],
+                        'card_type': row[6],
+                        'card_enabled': bool(row[7]) if row[7] is not None else False,
+                    })
+                return out
+            except Exception as e:
+                logger.error(f"获取商品卡密绑定列表失败: {e}")
+                return []
+
+    def update_item_basic(self, cookie_id: str, item_id: str, **fields) -> bool:
+        """更新商品基本信息（标题/价格/图片/多规格/多数量发货）"""
+        allowed = {
+            'item_title', 'item_price', 'item_image', 'item_detail',
+            'is_multi_spec', 'multi_quantity_delivery',
+        }
+        with self.lock:
+            try:
+                cursor = self.conn.cursor()
+                # 只更新表里真实存在的列，避免因历史库缺列导致整条 UPDATE 报错
+                cursor.execute("PRAGMA table_info(item_info)")
+                existing_cols = {row[1] for row in cursor.fetchall()}
+
+                updates = {
+                    k: v for k, v in fields.items()
+                    if k in allowed and k in existing_cols and v is not None
+                }
+                if not updates:
+                    logger.warning(
+                        f"商品更新没有可写字段: item_id={item_id}, "
+                        f"传入={list(fields.keys())}, 表列={sorted(existing_cols)}"
+                    )
+                    return False
+
+                set_clause = ', '.join([f"{k} = ?" for k in updates.keys()])
+                params = list(updates.values()) + [cookie_id, item_id]
+                cursor.execute(
+                    f'UPDATE item_info SET {set_clause}, updated_at = CURRENT_TIMESTAMP '
+                    f'WHERE cookie_id = ? AND item_id = ?',
+                    params
+                )
+                self.conn.commit()
+                changed = cursor.rowcount
+                logger.info(f"更新商品基本信息: item_id={item_id}, 字段={list(updates.keys())}, 影响行数={changed}")
+                return changed > 0
+            except Exception as e:
+                logger.error(f"更新商品基本信息失败: {e}")
+                return False
 
     def get_delivery_rule_by_id(self, rule_id: int, user_id: int = None):
         """根据ID获取发货规则（支持用户隔离）"""

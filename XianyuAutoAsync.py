@@ -4639,7 +4639,24 @@ class XianyuLive:
             # 智能匹配发货规则：多规格商品只匹配多规格卡券，非多规格商品只匹配非多规格卡券
             delivery_rules = []
 
-            if is_multi_spec:
+            # ① 最高优先级：商品 → 卡密 直连绑定（后台「商品管理」里手动绑的）
+            bound_rule = None
+            if item_id and item_id != "未知商品":
+                try:
+                    bound_rule = db_manager.get_item_card_binding(self.cookie_id, item_id)
+                except Exception as b_e:
+                    logger.warning(f"读取商品卡密绑定失败: {self._safe_str(b_e)}")
+                    bound_rule = None
+
+            if bound_rule:
+                logger.info(
+                    f"✅ 命中商品直连绑定卡密: {bound_rule['card_name']} "
+                    f"(card_id={bound_rule['card_id']}, 类型={bound_rule['card_type']})"
+                )
+                delivery_rules = [bound_rule]
+
+            # ② 其次：按关键词匹配发货规则
+            elif is_multi_spec:
                 # 多规格商品：只匹配多规格发货规则
                 if spec_name and spec_value:
                     logger.info(f"多规格商品，尝试匹配多规格发货规则: {search_text[:50]}... [{spec_name}:{spec_value}]")
@@ -4817,8 +4834,9 @@ class XianyuLive:
                     # 处理备注信息和变量替换
                     final_content = self._process_delivery_content_with_description(delivery_content, rule.get('card_description', ''))
 
-                    # 增加发货次数统计
-                    db_manager.increment_delivery_times(rule['id'])
+                    # 增加发货次数统计（商品直连绑定没有 delivery_rules 记录，跳过避免污染统计）
+                    if not rule.get('binding_id'):
+                        db_manager.increment_delivery_times(rule['id'])
                     logger.info(f"自动发货成功: 规则ID={rule['id']}, 内容长度={len(final_content)}")
                     return final_content
                 else:

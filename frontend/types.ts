@@ -117,8 +117,10 @@ export interface Item {
   item_title?: string;
   item_price?: string;
   item_image?: string; // Inferred from common usage, though not explicitly in list model sometimes
+  item_detail?: string;
   item_category?: string;
   is_multi_spec?: number | boolean;
+  multi_quantity_delivery?: number | boolean;
   created_at?: string;
 }
 

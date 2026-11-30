@@ -1,0 +1,33 @@
+FROM python:3.11-slim-bookworm
+
+ENV TZ=Asia/Shanghai \
+    PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
+    PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PIP_NO_CACHE_DIR=1
+
+# Debian 源换清华（国内 apt 快很多）；chromium 给 DrissionPage 用
+RUN sed -i 's|http://deb.debian.org|https://mirrors.tuna.tsinghua.edu.cn|g; s|http://security.debian.org|https://mirrors.tuna.tsinghua.edu.cn|g' /etc/apt/sources.list.d/debian.sources \
+ && apt-get update \
+ && apt-get install -y --no-install-recommends \
+      nodejs ca-certificates curl tzdata \
+      chromium libatomic1 \
+ && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+COPY requirements.lock.txt /app/requirements.lock.txt
+RUN pip install -r /app/requirements.lock.txt
+
+# 只补 Playwright 需要的系统库；浏览器本体在运行时从宿主机只读挂载到 /ms-playwright
+RUN playwright install-deps chromium \
+ && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
+
+COPY . /app
+
+RUN mkdir -p /app/logs /app/data /app/backups /app/static/uploads/images
+
+EXPOSE 8080
+CMD ["python", "Start.py"]

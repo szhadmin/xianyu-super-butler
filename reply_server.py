@@ -3053,6 +3053,67 @@ def update_system_setting(key: str, setting_data: SystemSettingIn, _: None = Dep
         raise HTTPException(status_code=500, detail=str(e))
 
 
+# ------------------------- AI 模型列表（通用） -------------------------
+
+class AIModelsQuery(BaseModel):
+    base_url: str = ""
+    api_key: str = ""
+
+
+@app.post('/ai-models')
+def list_ai_models(query: AIModelsQuery, _: None = Depends(require_auth)):
+    """按 OpenAI 兼容协议拉取 /models 列表。
+
+    不绑定任何服务商：只要对方实现了 GET {base_url}/models 就能用
+    （OpenAI、DeepSeek、通义、智谱、Kimi、各种中转站、Ollama、vLLM 等）。
+    拉不到也不影响使用——前端模型框本来就是自由输入。
+    """
+    import httpx
+
+    base = (query.base_url or '').strip().rstrip('/')
+    if not base:
+        return {'success': False, 'models': [], 'message': '未填写 API 地址'}
+
+    # 容忍用户把完整路径也填进来
+    for suffix in ('/chat/completions', '/completions'):
+        if base.endswith(suffix):
+            base = base[: -len(suffix)].rstrip('/')
+            break
+
+    url = base + '/models'
+    headers = {'Accept': 'application/json'}
+    if query.api_key:
+        headers['Authorization'] = f'Bearer {query.api_key}'
+
+    try:
+        resp = httpx.get(url, headers=headers, timeout=20.0, follow_redirects=True)
+        if resp.status_code != 200:
+            return {
+                'success': False,
+                'models': [],
+                'message': f'接口返回 {resp.status_code}: {resp.text[:200]}',
+            }
+
+        payload = resp.json()
+        raw = payload.get('data') if isinstance(payload, dict) else None
+        if raw is None and isinstance(payload, dict):
+            raw = payload.get('models')
+        if not isinstance(raw, list):
+            return {'success': False, 'models': [], 'message': '返回格式不是 OpenAI 兼容的模型列表'}
+
+        models = []
+        for item in raw:
+            mid = item.get('id') if isinstance(item, dict) else str(item)
+            if mid:
+                models.append(str(mid))
+        models.sort()
+        logger.info(f'拉取模型列表成功: {url} -> {len(models)} 个')
+        return {'success': True, 'models': models, 'message': f'共 {len(models)} 个模型'}
+    except Exception as e:
+        logger.warning(f'拉取模型列表失败: {url} - {e}')
+        return {'success': False, 'models': [], 'message': f'请求失败: {str(e)[:200]}'}
+
+
 # ------------------------- 注册设置接口 -------------------------
 
 @app.get('/registration-status')
@@ -4254,6 +4315,76 @@ def delete_delivery_rule(rule_id: int, current_user: Dict[str, Any] = Depends(ge
         raise HTTPException(status_code=500, detail=str(e))
 
 
+# ------------------------- 商品 ↔ 卡密 直连绑定 -------------------------
+
+class CardBindingIn(BaseModel):
+    card_id: Optional[int] = None
+    delivery_count: int = 1
+    enabled: bool = True
+
+
+@app.get('/item-card-bindings')
+def list_item_card_bindings(_: None = Depends(require_auth)):
+    """列出所有商品与卡密的绑定关系"""
+    try:
+        from db_manager import db_manager
+        return db_manager.get_all_item_card_bindings()
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+def _check_item_permission(cookie_id: str, current_user: Dict[str, Any]):
+    from db_manager import db_manager
+    user_cookies = db_manager.get_all_cookies(current_user['user_id'])
+    if cookie_id not in user_cookies:
+        raise HTTPException(status_code=403, detail="无权限操作该Cookie")
+
+
+@app.put('/items/{cookie_id}/{item_id}/card-binding')
+def set_item_card_binding(
+    cookie_id: str,
+    item_id: str,
+    body: CardBindingIn,
+    current_user: Dict[str, Any] = Depends(get_current_user)
+):
+    """把商品绑定到某个卡密；card_id 为空则解除绑定"""
+    from db_manager import db_manager
+    try:
+        _check_item_permission(cookie_id, current_user)
+        if not body.card_id:
+            db_manager.delete_item_card_binding(cookie_id, item_id)
+            return {'message': '已解除绑定', 'card_id': None}
+        ok = db_manager.set_item_card_binding(
+            cookie_id, item_id, body.card_id,
+            delivery_count=body.delivery_count, enabled=body.enabled
+        )
+        if not ok:
+            raise HTTPException(status_code=400, detail='绑定失败')
+        return {'message': '绑定成功', 'card_id': body.card_id}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f'绑定失败: {str(e)}')
+
+
+@app.delete('/items/{cookie_id}/{item_id}/card-binding')
+def delete_item_card_binding(
+    cookie_id: str,
+    item_id: str,
+    current_user: Dict[str, Any] = Depends(get_current_user)
+):
+    """解除商品与卡密的绑定"""
+    from db_manager import db_manager
+    try:
+        _check_item_permission(cookie_id, current_user)
+        db_manager.delete_item_card_binding(cookie_id, item_id)
+        return {'message': '已解除绑定'}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
 # ==================== 备份和恢复 API ====================
 
 @app.get("/backup/export")
@@ -4560,7 +4691,13 @@ def get_item_detail(cookie_id: str, item_id: str, current_user: Dict[str, Any] =
 
 
 class ItemDetailUpdate(BaseModel):
-    item_detail: str
+    """商品更新：所有字段可选，只更新传了的字段"""
+    item_detail: Optional[str] = None
+    item_title: Optional[str] = None
+    item_price: Optional[str] = None
+    item_image: Optional[str] = None
+    is_multi_spec: Optional[bool] = None
+    multi_quantity_delivery: Optional[bool] = None
 
 
 @app.put("/items/{cookie_id}/{item_id}")
@@ -4580,11 +4717,21 @@ def update_item_detail(
         if cookie_id not in user_cookies:
             raise HTTPException(status_code=403, detail="无权限操作该Cookie")
 
-        success = db_manager.update_item_detail(cookie_id, item_id, update_data.item_detail)
-        if success:
-            return {"message": "商品详情更新成功"}
+        payload = update_data.model_dump(exclude_none=True)
+        if not payload:
+            raise HTTPException(status_code=400, detail="没有要更新的字段")
+
+        item_detail = payload.pop('item_detail', None)
+        ok = True
+        if payload:
+            ok = db_manager.update_item_basic(cookie_id, item_id, **payload) and ok
+        if item_detail is not None:
+            ok = db_manager.update_item_detail(cookie_id, item_id, item_detail) and ok
+
+        if ok:
+            return {"message": "商品更新成功"}
         else:
-            raise HTTPException(status_code=400, detail="更新失败")
+            raise HTTPException(status_code=400, detail="更新失败：商品记录不存在，或没有可更新的字段")
     except HTTPException:
         raise
     except Exception as e:
@@ -4625,9 +4772,9 @@ class BatchDeleteRequest(BaseModel):
 
 class AIReplySettings(BaseModel):
     ai_enabled: bool
-    model_name: str = "qwen-plus"
+    model_name: str = ""
     api_key: str = ""
-    base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    base_url: str = ""
     max_discount_percent: int = 10
     max_discount_amount: int = 100
     max_bargain_rounds: int = 3

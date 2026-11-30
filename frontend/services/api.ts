@@ -242,6 +242,40 @@ export const updateItem = async (cookieId: string, itemId: string, data: any): P
     return put(`/items/${cookieId}/${itemId}`, data);
 }
 
+// 商品 ↔ 卡密 直连绑定
+export interface ItemCardBinding {
+  cookie_id: string;
+  item_id: string;
+  card_id: number;
+  delivery_count: number;
+  enabled: boolean;
+  card_name?: string;
+  card_type?: string;
+  card_enabled?: boolean;
+}
+
+export const getItemCardBindings = async (): Promise<ItemCardBinding[]> => {
+  const res = await get<any>('/item-card-bindings');
+  return Array.isArray(res) ? res : [];
+}
+
+export const setItemCardBinding = async (
+  cookieId: string,
+  itemId: string,
+  cardId: number | null,
+  deliveryCount: number = 1
+): Promise<any> => {
+  return put(`/items/${cookieId}/${itemId}/card-binding`, {
+    card_id: cardId,
+    delivery_count: deliveryCount,
+    enabled: true,
+  });
+}
+
+export const deleteItemCardBinding = async (cookieId: string, itemId: string): Promise<any> => {
+  return del(`/items/${cookieId}/${itemId}/card-binding`);
+}
+
 // Rules - 发货规则 (使用正确的后端API)
 export const getShippingRules = async (): Promise<ShippingRule[]> => {
     const res = await get<any>('/delivery-rules');
@@ -344,9 +378,9 @@ export const getAccountAISettings = async (cookieId: string): Promise<AIReplySet
 export const updateAccountAISettings = async (cookieId: string, settings: Partial<AIReplySettings>): Promise<ApiResponse> => {
   const payload = {
     ai_enabled: settings.ai_enabled ?? false,
-    model_name: settings.model_name ?? 'qwen-plus',
+    model_name: settings.model_name ?? '',
     api_key: settings.api_key ?? '',
-    base_url: settings.base_url ?? 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    base_url: settings.base_url ?? '',
     max_discount_percent: settings.max_discount_percent ?? 10,
     max_discount_amount: settings.max_discount_amount ?? 100,
     max_bargain_rounds: settings.max_bargain_rounds ?? 3,
@@ -354,6 +388,14 @@ export const updateAccountAISettings = async (cookieId: string, settings: Partia
   };
   return put(`/ai-reply-settings/${cookieId}`, payload);
 }
+
+// 通用模型列表：后端按 OpenAI 兼容协议请求 {base_url}/models，不绑定任何服务商
+export const fetchAIModels = async (
+  baseUrl: string,
+  apiKey: string
+): Promise<{ success: boolean; models: string[]; message?: string }> => {
+  return post('/ai-models', { base_url: baseUrl, api_key: apiKey });
+};
 
 export const testAIConnection = async (cookieId: string): Promise<ApiResponse> => {
   const result = await post<{ success?: boolean; message?: string; reply?: string }>(`/ai-reply-test/${cookieId}`, {

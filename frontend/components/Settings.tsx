@@ -1,9 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import { getSystemSettings, updateSystemSettings } from '../services/api';
+import { getSystemSettings, updateSystemSettings, fetchAIModels } from '../services/api';
 import { SystemSettings } from '../types';
 import {
   Bot, Save, Lock, Sparkles, Mail, Settings as SettingsIcon,
-  Eye, EyeOff, RefreshCw, Database, ToggleLeft, ToggleRight
+  Eye, EyeOff, RefreshCw, Database, ToggleLeft, ToggleRight, Download
 } from 'lucide-react';
 
 const Settings: React.FC = () => {
@@ -14,6 +14,29 @@ const Settings: React.FC = () => {
   // Password visibility states
   const [showApiKey, setShowApiKey] = useState(false);
   const [showSmtpPassword, setShowSmtpPassword] = useState(false);
+
+  // 模型列表（从 /models 接口动态拉取，不写死）
+  const [modelOptions, setModelOptions] = useState<string[]>([]);
+  const [fetchingModels, setFetchingModels] = useState(false);
+
+  const handleFetchModels = async () => {
+    if (!settings) return;
+    setFetchingModels(true);
+    try {
+      const res = await fetchAIModels(
+        settings.ai_api_url || '',
+        settings.ai_api_key || ''
+      );
+      setModelOptions(res.models || []);
+      alert(res.success
+        ? `已获取 ${res.models.length} 个模型，点模型输入框可从列表选择`
+        : `拉取失败：${res.message}\n（不影响使用，可直接手填模型名）`);
+    } catch (e) {
+      alert('拉取失败：' + (e as Error).message);
+    } finally {
+      setFetchingModels(false);
+    }
+  };
 
   useEffect(() => {
     loadSettings();
@@ -195,12 +218,12 @@ const Settings: React.FC = () => {
                 <label className="block text-sm font-bold text-gray-800">API 地址</label>
                 <input
                   type="text"
-                  value={settings.ai_api_url || 'https://dashscope.aliyuncs.com/compatible-mode/v1'}
+                  value={settings.ai_api_url || ''}
                   onChange={e => setSettings({...settings, ai_api_url: e.target.value})}
                   className="w-full ios-input px-4 py-3 rounded-xl text-sm"
                   placeholder="https://api.openai.com/v1"
                 />
-                <p className="text-xs text-gray-500">无需补全 /chat/completions</p>
+                <p className="text-xs text-gray-500">任意 OpenAI 兼容端点，无需补全 /chat/completions</p>
               </div>
 
               <div className="space-y-3">
@@ -225,16 +248,33 @@ const Settings: React.FC = () => {
 
               <div className="space-y-3">
                 <label className="block text-sm font-bold text-gray-800">模型</label>
-                <select
-                  value={settings.ai_model || 'qwen-plus'}
-                  onChange={e => setSettings({...settings, ai_model: e.target.value})}
-                  className="w-full ios-input px-4 py-3 rounded-xl"
-                >
-                  <option value="qwen-plus">通义千问 Plus</option>
-                  <option value="qwen-turbo">通义千问 Turbo</option>
-                  <option value="gpt-3.5-turbo">GPT-3.5 Turbo</option>
-                  <option value="gpt-4">GPT-4</option>
-                </select>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    list="ai-model-options"
+                    value={settings.ai_model || ''}
+                    onChange={e => setSettings({...settings, ai_model: e.target.value})}
+                    className="flex-1 ios-input px-4 py-3 rounded-xl text-sm font-mono"
+                    placeholder="直接填模型名，例如 gpt-4o-mini / deepseek-chat"
+                  />
+                  <datalist id="ai-model-options">
+                    {modelOptions.map(m => <option key={m} value={m} />)}
+                  </datalist>
+                  <button
+                    type="button"
+                    onClick={handleFetchModels}
+                    disabled={fetchingModels}
+                    className="px-4 py-3 rounded-xl bg-gray-100 hover:bg-gray-200 font-bold text-gray-700 text-sm flex items-center gap-1.5 whitespace-nowrap transition-colors disabled:opacity-50"
+                  >
+                    {fetchingModels
+                      ? <RefreshCw className="w-4 h-4 animate-spin" />
+                      : <Download className="w-4 h-4" />}
+                    获取列表
+                  </button>
+                </div>
+                <p className="text-xs text-gray-500">
+                  有空 API 地址和 Key 后点「获取列表」自动拉取；拉不到也可以直接手填模型名
+                </p>
               </div>
 
               <div className="space-y-3">
@@ -248,10 +288,14 @@ const Settings: React.FC = () => {
               </div>
 
               <div className="p-3 bg-amber-50 rounded-xl text-xs text-amber-700">
-                <strong>常见 AI 服务:</strong>
+                <strong>任意 OpenAI 兼容服务都能用</strong>（填到 /v1 为止即可）
                 <ul className="list-disc list-inside mt-1 space-y-0.5">
-                  <li>阿里云通义千问: https://dashscope.aliyuncs.com/compatible-mode/v1</li>
-                  <li>OpenAI: https://api.openai.com/v1</li>
+                  <li>OpenAI：https://api.openai.com/v1</li>
+                  <li>DeepSeek：https://api.deepseek.com/v1</li>
+                  <li>通义千问：https://dashscope.aliyuncs.com/compatible-mode/v1</li>
+                  <li>智谱：https://open.bigmodel.cn/api/paas/v4</li>
+                  <li>Moonshot：https://api.moonshot.cn/v1</li>
+                  <li>自建 Ollama：http://IP:11434/v1</li>
                 </ul>
               </div>
             </div>

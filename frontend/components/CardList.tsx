@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Card } from '../types';
 import { getCards, createCard, updateCard, deleteCard } from '../services/api';
-import { Plus, CreditCard, Clock, FileText, Image as ImageIcon, Code, Edit, Trash2, Save, X, Eye, EyeOff, Package } from 'lucide-react';
+import { Plus, CreditCard, Clock, FileText, Image as ImageIcon, Code, Edit, Trash2, Save, X, Eye, EyeOff, Package, Layers } from 'lucide-react';
 
 const CardList: React.FC = () => {
   const [cards, setCards] = useState<Card[]>([]);
@@ -12,7 +12,7 @@ const CardList: React.FC = () => {
   const [editForm, setEditForm] = useState<Partial<Card>>({});
   const [addForm, setAddForm] = useState({
     name: '',
-    type: 'text' as 'text' | 'image' | 'api',
+    type: 'text' as 'text' | 'image' | 'api' | 'data',
     content: '',
     description: '',
     enabled: true,
@@ -126,8 +126,28 @@ const CardList: React.FC = () => {
   };
 
   const handleAddCard = async () => {
+    if (!addForm.name.trim()) return alert('请输入卡密名称');
+
+    // 关键：按类型把输入内容写到对应字段，否则内容会丢
+    const payload: any = {
+      name: addForm.name.trim(),
+      type: addForm.type,
+      description: addForm.description?.trim() || '',
+      enabled: addForm.enabled,
+      delay_seconds: addForm.delay_seconds || 0,
+    };
+    if (addForm.type === 'text') {
+      payload.text_content = addForm.content?.trim() || '';
+    } else if (addForm.type === 'data') {
+      payload.data_content = addForm.content?.trim() || '';
+    } else if (addForm.type === 'image') {
+      payload.image_url = addForm.content?.trim().split('\n')[0] || '';
+    } else if (addForm.type === 'api') {
+      payload.api_config = { url: addForm.content?.trim(), method: 'GET', timeout: 10 };
+    }
+
     try {
-      await createCard(addForm);
+      await createCard(payload);
       setShowAddModal(false);
       setAddForm({
         name: '',
@@ -140,7 +160,7 @@ const CardList: React.FC = () => {
       getCards().then(setCards);
     } catch (error) {
       console.error('添加卡密失败:', error);
-      alert('添加失败，请重试');
+      alert('添加失败：' + (error as Error).message);
     }
   };
 
@@ -586,7 +606,7 @@ const CardList: React.FC = () => {
 
                 <div>
                   <label className="block text-sm font-bold text-gray-700 mb-2">类型</label>
-                  <div className="grid grid-cols-3 gap-2">
+                  <div className="grid grid-cols-4 gap-2">
                     <button
                       type="button"
                       onClick={() => setAddForm({ ...addForm, type: 'text' })}
@@ -594,6 +614,14 @@ const CardList: React.FC = () => {
                     >
                       <FileText className="w-5 h-5 mx-auto mb-1" />
                       文本
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAddForm({ ...addForm, type: 'data' })}
+                      className={`p-3 rounded-xl font-bold transition-all ${addForm.type === 'data' ? 'bg-[#FFE815] text-black' : 'bg-gray-100 text-gray-600'}`}
+                    >
+                      <Layers className="w-5 h-5 mx-auto mb-1" />
+                      批量
                     </button>
                     <button
                       type="button"
@@ -616,7 +644,10 @@ const CardList: React.FC = () => {
 
                 <div>
                   <label className="block text-sm font-bold text-gray-700 mb-2">
-                    {addForm.type === 'text' ? '卡密内容（一行一个）' : addForm.type === 'image' ? '图片URL（一行一个）' : 'API地址'}
+                    {addForm.type === 'api' ? 'API地址'
+                      : addForm.type === 'image' ? '图片URL（一行一个）'
+                      : addForm.type === 'data' ? '库存内容（一行一条，每单消耗一条）'
+                      : '卡密内容（固定文本，所有买家收到同一份）'}
                   </label>
                   {addForm.type === 'api' ? (
                     <input
@@ -631,7 +662,11 @@ const CardList: React.FC = () => {
                       value={addForm.content}
                       onChange={(e) => setAddForm({ ...addForm, content: e.target.value })}
                       className="w-full ios-input px-4 py-3 rounded-xl h-40 resize-none font-mono text-sm"
-                      placeholder={addForm.type === 'text' ? 'CODE-123456\nCODE-789012\n...' : 'https://example.com/image1.jpg\nhttps://example.com/image2.jpg\n...'}
+                      placeholder={addForm.type === 'data'
+                        ? 'https://pan.quark.cn/s/aaa\nhttps://pan.quark.cn/s/bbb\n...'
+                        : addForm.type === 'text'
+                        ? '给每个买家都发这段话（可含网盘链接）'
+                        : 'https://example.com/image1.jpg\nhttps://example.com/image2.jpg'}
                     />
                   )}
                 </div>

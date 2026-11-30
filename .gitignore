@@ -812,3 +812,8 @@ frontend/coverage/
 .spec-workflow
 .cursor
 .claude
+
+# 本地运维/审计脚本（含服务器凭据，禁止提交）
+
+# local ops/audit scripts (contain server credentials, never commit)
+_audit/
