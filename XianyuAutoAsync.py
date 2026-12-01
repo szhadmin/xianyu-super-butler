@@ -5888,8 +5888,9 @@ class XianyuLive:
                 logger.warning(f"【{self.cookie_id}】使用Cookie长度: {len(cookie_string) if cookie_string else 0}")
 
                 # 优先走卖家端接口直连：一次两个 HTTP 请求即可拿到成交额、规格和
-                # 收货信息，无需启动浏览器。缺规格时说明接口没覆盖，再回退抓页面。
+                # 收货信息，无需启动浏览器。
                 result = None
+                direct = None
                 try:
                     from utils.seller_order_sync import fetch_order_detail_direct
 
@@ -5900,9 +5901,23 @@ class XianyuLive:
                         result = direct
                         logger.info(f"【{self.cookie_id}】订单详情已通过卖家端接口获取: {order_id}")
                     elif direct:
-                        logger.info(
-                            f"【{self.cookie_id}】卖家端接口未返回规格，回退浏览器抓取: {order_id}"
-                        )
+                        # 接口通常不返回普通商品的规格（单规格商品没有 skuInfo），
+                        # 只有「多规格商品」缺规格时才需要回退浏览器抓页面。
+                        # 旧逻辑一律回退，而无头浏览器打开 h5 物流页经常渲染空白，
+                        # 结果把接口已拿到的金额/状态/收货人覆盖成空值。
+                        try:
+                            is_multi_spec = db_manager.get_item_multi_spec_status(self.cookie_id, item_id)
+                        except Exception:
+                            is_multi_spec = False
+                        if not is_multi_spec:
+                            result = direct
+                            logger.info(
+                                f"【{self.cookie_id}】订单详情已通过卖家端接口获取（单规格商品，无需回退）: {order_id}"
+                            )
+                        else:
+                            logger.info(
+                                f"【{self.cookie_id}】多规格商品但卖家端接口未返回规格，回退浏览器抓取: {order_id}"
+                            )
                 except Exception as exc:
                     logger.warning(
                         f"【{self.cookie_id}】卖家端接口获取订单详情失败，回退浏览器: "
@@ -5917,6 +5932,22 @@ class XianyuLive:
 
                     # 异步获取订单详情（使用当前账号的cookie）
                     result = await fetch_order_detail_simple(order_id, cookie_string, headless=headless_mode)
+
+                    # 浏览器抓取经常拿不到关键字段（页面空白），此时用接口结果兜底，
+                    # 避免把已经拿到的金额/状态/收货人覆盖成空。
+                    if direct:
+                        filled = []
+                        for key in ('amount', 'auction_price', 'buy_num', 'order_status',
+                                    'receiver_name', 'receiver_phone', 'receiver_address',
+                                    'buyer_nick', 'order_time', 'spec_name', 'spec_value',
+                                    'confirm_fee', 'refund_fee', 'post_fee'):
+                            if not result.get(key) and direct.get(key):
+                                result[key] = direct[key]
+                                filled.append(key)
+                        if filled:
+                            logger.warning(
+                                f"【{self.cookie_id}】浏览器抓取缺字段，已用卖家端接口补齐: {filled}"
+                            )
 
                 if result:
                     logger.info(f"【{self.cookie_id}】订单详情获取成功: {order_id}")
