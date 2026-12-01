@@ -27,10 +27,10 @@ const FREE_TOKEN_HOME = 'https://ai.corleom.com';
 
 const defaultSettings: AIReplySettings = {
   ai_enabled: false,
-  model_name: 'qwen-plus',
+  model_name: '',
   api_key: '',
   api_key_configured: false,
-  base_url: FREE_TOKEN_BASE_URL,
+  base_url: '',
   user_agent: 'codex_cli_rs/0.0.0 (Hermes Agent)',
   max_discount_percent: 10,
   max_discount_amount: 100,
@@ -234,7 +234,7 @@ const AIReply: React.FC = () => {
                       value={settings.base_url}
                       onChange={event => updateSetting('base_url', event.target.value)}
                       className="ios-input w-full rounded-md px-3 py-2.5 text-sm"
-                      placeholder={FREE_TOKEN_BASE_URL}
+                      placeholder="https://api.deepseek.com/v1"
                     />
                   </label>
                   <label>
@@ -243,7 +243,7 @@ const AIReply: React.FC = () => {
                       value={settings.model_name}
                       onChange={event => updateSetting('model_name', event.target.value)}
                       className="ios-input w-full rounded-md px-3 py-2.5 text-sm"
-                      placeholder="qwen-plus"
+                      placeholder="直接填模型名，如 deepseek-chat"
                     />
                   </label>
                   <label className="md:col-span-2">

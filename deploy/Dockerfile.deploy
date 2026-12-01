@@ -1,0 +1,49 @@
+# 自建部署镜像（服务器资源受限 + 国内网络环境定制）
+#
+# 与仓库根 Dockerfile 的差别：
+#  1. 不做前端构建（改在宿主机用 node 容器预构建到 static/），构建阶段更省内存；
+#  2. Debian 源换清华镜像，国内 apt 快很多；
+#  3. Playwright 版本由 playwright==1.65.2 覆盖（见下方 sed），
+#     目的是复用宿主机 /root/.cache/ms-playwright 里已下好的 chromium-1255，
+#     避免构建时跨境下载 170MB（该机器出口带宽约 1Mbps，要跑 40 分钟）。
+#     如果哪天宿主机缓存没了，把 sed 去掉、让镜像自己执行 playwright install 即可。
+#  4. 系统 chromium 供 DrissionPage 滑块链路使用；xvfb 供有头模式运行。
+
+FROM python:3.11-slim-bookworm
+
+ENV TZ=Asia/Shanghai \
+    PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
+    PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PIP_NO_CACHE_DIR=1
+
+RUN sed -i 's|http://deb.debian.org|https://mirrors.tuna.tsinghua.edu.cn|g; s|http://security.debian.org|https://mirrors.tuna.tsinghua.edu.cn|g' /etc/apt/sources.list.d/debian.sources \
+ && apt-get update \
+ && apt-get install -y --no-install-recommends \
+      nodejs ca-certificates curl tzdata \
+      chromium libatomic1 \
+      xvfb x11-utils \
+      fonts-dejavu-core fonts-liberation \
+      libgl1 libglib2.0-0 \
+ && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+COPY requirements.txt /app/requirements.txt
+RUN sed -i 's/^playwright==.*/playwright==1.65.2/' /app/requirements.txt \
+ && pip install -r /app/requirements.txt
+
+# 只补 Playwright 需要的系统库；浏览器本体运行时从宿主机只读挂载到 /ms-playwright
+RUN playwright install-deps chromium \
+ && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
+
+COPY . /app
+
+RUN mkdir -p /app/logs /app/data /app/backups /app/static/uploads/images \
+ && chmod 777 /app/logs /app/data /app/backups /app/static/uploads /app/static/uploads/images \
+ && chmod +x /app/entrypoint.sh
+
+EXPOSE 8080
+CMD ["/app/entrypoint.sh"]

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   Database,
+  Download,
   ExternalLink,
   Eye,
   EyeOff,
@@ -22,6 +23,7 @@ import {
   changePassword,
   createQuickPhrase,
   deleteQuickPhrase,
+  fetchAIModels,
   getQuickPhrases,
   getSystemSettings,
   sendTestEmail,
@@ -128,6 +130,29 @@ const Settings: React.FC = () => {
 
   const [showApiKey, setShowApiKey] = useState(false);
   const [showSmtpPassword, setShowSmtpPassword] = useState(false);
+
+  // 模型候选列表：按 OpenAI 兼容协议从 {base_url}/models 动态拉取，不写死厂商
+  const [aiModelOptions, setAiModelOptions] = useState<string[]>([]);
+  const [fetchingModels, setFetchingModels] = useState(false);
+
+  const handleFetchModels = async () => {
+    if (!settings) return;
+    setFetchingModels(true);
+    try {
+      const res = await fetchAIModels(settings.ai_api_url || '', settings.ai_api_key || '');
+      setAiModelOptions(res.models || []);
+      notify(
+        res.success
+          ? `已获取 ${res.models.length} 个模型，点模型输入框可从列表选择`
+          : `拉取失败：${res.message}（不影响使用，可直接手填模型名）`,
+        res.success ? 'success' : 'warning',
+      );
+    } catch (error) {
+      notify('拉取失败：' + (error as Error).message, 'error');
+    } finally {
+      setFetchingModels(false);
+    }
+  };
   // 测试发信：收件地址 + 发送中状态
   const [emailTestTo, setEmailTestTo] = useState('');
   const [emailTesting, setEmailTesting] = useState(false);
@@ -640,13 +665,14 @@ const Settings: React.FC = () => {
               <span className="field-label">API 地址</span>
               <input
                 type="text"
-                value={settings.ai_api_url || 'https://dashscope.aliyuncs.com/compatible-mode/v1'}
+                value={settings.ai_api_url || ''}
                 onChange={(event) => setSettings({ ...settings, ai_api_url: event.target.value })}
                 className="ios-input w-full rounded-md px-3 py-2.5 text-sm"
-                placeholder="https://api.openai.com/v1"
+                placeholder="https://api.deepseek.com/v1"
               />
               <span className="mt-1 block text-xs text-gray-500">
-                填写兼容 OpenAI 协议的服务根地址，无需补全 `/chat/completions`。
+                填任意兼容 OpenAI 协议的服务根地址，无需补全 `/chat/completions`（OpenAI、
+                DeepSeek、通义、智谱、Kimi、自建 Ollama/vLLM 都可以）。
               </span>
               <span className="mt-1 flex items-center gap-1 text-xs text-gray-500">
                 AI 不够用？
@@ -685,15 +711,33 @@ const Settings: React.FC = () => {
 
             <label>
               <span className="field-label">默认模型</span>
-              <input
-                type="text"
-                value={settings.ai_model || 'qwen-plus'}
-                onChange={(event) => setSettings({ ...settings, ai_model: event.target.value })}
-                className="ios-input w-full rounded-md px-3 py-2.5 text-sm"
-                placeholder="qwen-plus"
-              />
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  list="ai-model-options"
+                  value={settings.ai_model || ''}
+                  onChange={(event) => setSettings({ ...settings, ai_model: event.target.value })}
+                  className="ios-input w-full rounded-md px-3 py-2.5 text-sm"
+                  placeholder="直接填模型名，如 deepseek-chat / gpt-4o-mini"
+                />
+                <datalist id="ai-model-options">
+                  {aiModelOptions.map((m) => <option key={m} value={m} />)}
+                </datalist>
+                <button
+                  type="button"
+                  onClick={handleFetchModels}
+                  disabled={fetchingModels}
+                  className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md bg-gray-100 px-3 py-2.5 text-sm font-semibold text-gray-700 transition-colors hover:bg-gray-200 disabled:opacity-50"
+                >
+                  {fetchingModels
+                    ? <RefreshCw className="h-4 w-4 animate-spin" />
+                    : <Download className="h-4 w-4" />}
+                  获取列表
+                </button>
+              </div>
               <span className="mt-1 block text-xs text-gray-500">
-                填写服务商提供的模型名称，支持自定义模型。
+                模型名自由填写。填好上面的地址和 Key 后点「获取列表」可自动拉取，
+                拉不到也能手填。
               </span>
             </label>
 

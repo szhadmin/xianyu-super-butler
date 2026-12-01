@@ -4122,6 +4122,64 @@ def update_system_setting(key: str, setting_data: SystemSettingIn,
         raise HTTPException(status_code=500, detail=str(e))
 
 
+class AIModelsQuery(BaseModel):
+    base_url: str = ""
+    api_key: str = ""
+
+
+@app.post('/ai-models')
+def list_ai_models(query: AIModelsQuery, _: Dict[str, Any] = Depends(require_auth)):
+    """按 OpenAI 兼容协议拉取 {base_url}/models 列表。
+
+    不绑定任何服务商：只要对方实现了 GET {base_url}/models 就能用
+    （OpenAI、DeepSeek、通义、智谱、Kimi、各种中转站、Ollama、vLLM 等）。
+    拉不到也不影响使用——模型名本来就是自由输入。
+    """
+    import httpx
+
+    base = (query.base_url or '').strip().rstrip('/')
+    if not base:
+        return {'success': False, 'models': [], 'message': '未填写接口地址'}
+
+    for suffix in ('/chat/completions', '/completions'):
+        if base.endswith(suffix):
+            base = base[: -len(suffix)].rstrip('/')
+            break
+
+    url = base + '/models'
+    headers = {'Accept': 'application/json'}
+    if query.api_key:
+        headers['Authorization'] = f'Bearer {query.api_key}'
+
+    try:
+        resp = httpx.get(url, headers=headers, timeout=20.0, follow_redirects=True)
+        if resp.status_code != 200:
+            return {
+                'success': False,
+                'models': [],
+                'message': f'接口返回 {resp.status_code}: {resp.text[:200]}',
+            }
+
+        payload = resp.json()
+        raw = payload.get('data') if isinstance(payload, dict) else None
+        if raw is None and isinstance(payload, dict):
+            raw = payload.get('models')
+        if not isinstance(raw, list):
+            return {'success': False, 'models': [], 'message': '返回格式不是 OpenAI 兼容的模型列表'}
+
+        models = []
+        for item in raw:
+            mid = item.get('id') if isinstance(item, dict) else str(item)
+            if mid:
+                models.append(str(mid))
+        models.sort()
+        logger.info(f'拉取模型列表成功: {url} -> {len(models)} 个')
+        return {'success': True, 'models': models, 'message': f'共 {len(models)} 个模型'}
+    except Exception as e:
+        logger.warning(f'拉取模型列表失败: {url} - {e}')
+        return {'success': False, 'models': [], 'message': f'请求失败: {str(e)[:200]}'}
+
+
 @app.post('/system-settings/email-test')
 async def send_email_test(data: EmailTestIn, _: Dict[str, Any] = Depends(require_admin)):
     """用设置页表单当前的 SMTP 配置发一封测试邮件，验证邮件服务可用性。"""
@@ -6395,9 +6453,9 @@ class BatchDeleteRequest(BaseModel):
 
 class AIReplySettings(BaseModel):
     ai_enabled: bool
-    model_name: str = "qwen-plus"
+    model_name: str = ""
     api_key: str = ""
-    base_url: str = "https://ai.corleom.com/v1"
+    base_url: str = ""
     user_agent: str = ""
     max_discount_percent: int = 10
     max_discount_amount: int = 100

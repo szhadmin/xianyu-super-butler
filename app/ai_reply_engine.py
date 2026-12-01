@@ -91,16 +91,16 @@ class AIReplyEngine:
             return None
 
     def _is_dashscope_api(self, settings: dict) -> bool:
-        """判断是否为DashScope API - 只有选择自定义模型时才使用"""
-        model_name = settings.get('model_name', '')
-        base_url = settings.get('base_url', '')
+        """判断是否为 DashScope「应用」专用接口
 
-        is_custom_model = model_name.lower() in ['custom', '自定义', 'dashscope', 'qwen-custom']
-        is_dashscope_url = 'dashscope.aliyuncs.com' in base_url
-
-        logger.info(f"API类型判断: model_name={model_name}, is_custom_model={is_custom_model}, is_dashscope_url={is_dashscope_url}")
-
-        return is_custom_model and is_dashscope_url
+        只按 base_url 判断，不看模型名：只有当用户填的是
+        DashScope 应用端点（.../apps/{app_id}）时才走这条特殊链路，
+        普通 OpenAI 兼容端点（含 dashscope compatible-mode）一律走标准 /chat/completions。
+        """
+        base_url = (settings.get('base_url') or '').strip()
+        is_app_endpoint = '/apps/' in base_url
+        logger.info(f"DashScope 判断: base_url={base_url}, is_app_endpoint={is_app_endpoint}")
+        return is_app_endpoint
 
     def _is_gemini_api(self, settings: dict) -> bool:
         """判断是否走 Gemini 原生协议（以 base_url 为准，模型名仅作兜底）

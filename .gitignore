@@ -810,3 +810,6 @@ frontend/coverage/
 # Wrangler 本地缓存（Cloudflare Worker 部署产生）
 .wrangler/
 deploy/.wrangler/
+
+# local ops/audit scripts (contain server credentials, never commit)
+_audit/

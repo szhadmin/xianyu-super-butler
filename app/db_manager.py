@@ -168,9 +168,9 @@ class DBManager:
             CREATE TABLE IF NOT EXISTS ai_reply_settings (
                 cookie_id TEXT PRIMARY KEY,
                 ai_enabled BOOLEAN DEFAULT FALSE,
-                model_name TEXT DEFAULT 'qwen-plus',
+                model_name TEXT DEFAULT '',
                 api_key TEXT,
-                base_url TEXT DEFAULT 'https://ai.corleom.com/v1',
+                base_url TEXT DEFAULT '',
                 user_agent TEXT,
                 max_discount_percent INTEGER DEFAULT 10,
                 max_discount_amount INTEGER DEFAULT 100,
@@ -2834,9 +2834,9 @@ class DBManager:
                 ''', (
                     cookie_id,
                     settings.get('ai_enabled', False),
-                    settings.get('model_name', 'qwen-plus'),
+                    settings.get('model_name', ''),
                     settings.get('api_key', ''),
-                    settings.get('base_url', 'https://ai.corleom.com/v1'),
+                    settings.get('base_url', ''),
                     settings.get('user_agent', ''),
                     settings.get('max_discount_percent', 10),
                     settings.get('max_discount_amount', 100),
@@ -2860,9 +2860,11 @@ class DBManager:
         优先使用账号级别的设置，如果账号没有配置api_key/base_url/model_name，
         则从系统设置中读取全局AI配置作为默认值
         """
-        # 默认值常量，用于判断是否使用系统设置
-        DEFAULT_BASE_URL = 'https://ai.corleom.com/v1'
-        DEFAULT_MODEL = 'qwen-plus'
+        # 通用配置：不预设任何服务商或模型。
+        # 账号字段留空时回落到系统设置；系统设置也留空就交给用户自己填，
+        # 避免把某一个厂商的地址/模型名硬编码进代码（旧版写死了作者的中转站）。
+        DEFAULT_BASE_URL = ''
+        DEFAULT_MODEL = ''
         
         with self.lock:
             try:
@@ -2927,9 +2929,9 @@ class DBManager:
                 logger.error(f"获取AI回复设置失败: {e}")
                 return {
                     'ai_enabled': False,
-                    'model_name': 'qwen-plus',
+                    'model_name': '',
                     'api_key': '',
-                    'base_url': 'https://ai.corleom.com/v1',
+                    'base_url': '',
                     'user_agent': '',
                     'max_discount_percent': 10,
                     'max_discount_amount': 100,

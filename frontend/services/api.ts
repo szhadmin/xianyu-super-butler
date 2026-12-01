@@ -1027,12 +1027,20 @@ export const getAccountAISettings = async (cookieId: string): Promise<AIReplySet
     return get(`/ai-reply-settings/${cookieId}`);
 }
 
+// 通用模型列表：后端按 OpenAI 兼容协议请求 {base_url}/models，不绑定任何厂商
+export const fetchAIModels = async (
+  baseUrl: string,
+  apiKey: string
+): Promise<{ success: boolean; models: string[]; message?: string }> => {
+  return post('/ai-models', { base_url: baseUrl, api_key: apiKey });
+}
+
 export const updateAccountAISettings = async (cookieId: string, settings: Partial<AIReplySettings>): Promise<ApiResponse> => {
   const payload = {
     ai_enabled: settings.ai_enabled ?? false,
-    model_name: settings.model_name ?? 'qwen-plus',
+    model_name: settings.model_name ?? '',
     api_key: settings.api_key ?? '',
-    base_url: settings.base_url ?? 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    base_url: settings.base_url ?? '',
     max_discount_percent: settings.max_discount_percent ?? 10,
     max_discount_amount: settings.max_discount_amount ?? 100,
     max_bargain_rounds: settings.max_bargain_rounds ?? 3,
