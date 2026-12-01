@@ -31,6 +31,47 @@ from utils.user_agents import CHROME_UA, SEC_CH_UA
 # 滑块验证补丁已废弃，使用集成的 Playwright 登录方法
 # 不再需要猴子补丁，所有功能已集成到 XianyuSliderStealth 类中
 
+
+# -------------------- 平台机器人/官方助手过滤 --------------------
+# 闲鱼自带的「卖家助理」（昵称“鱼卖卖”）会反复发“我是你的卖家助理，可以帮你卖更快”，
+# 属于平台机器人，不是买家。它进入自动回复链路会导致来回刷屏、烧 token，
+# 而且机器人本身不需要客服应答。
+# 可用环境变量 IGNORE_SENDER_NAMES / IGNORE_SENDER_PHRASES 覆盖（逗号分隔）。
+DEFAULT_IGNORED_SENDER_NAMES = ("鱼卖卖", "闲鱼小助手", "闲鱼卖家助理")
+DEFAULT_IGNORED_SENDER_PHRASES = ("我是你的卖家助理",)
+
+
+def _load_ignore_list(env_key: str, defaults) -> tuple:
+    raw = os.getenv(env_key, "").strip()
+    if not raw:
+        return tuple(defaults)
+    items = tuple(x.strip() for x in raw.split(",") if x.strip())
+    return items or tuple(defaults)
+
+
+IGNORED_SENDER_NAMES = _load_ignore_list("IGNORE_SENDER_NAMES", DEFAULT_IGNORED_SENDER_NAMES)
+IGNORED_SENDER_PHRASES = _load_ignore_list("IGNORE_SENDER_PHRASES", DEFAULT_IGNORED_SENDER_PHRASES)
+
+
+def detect_platform_bot(send_user_name: str, send_message: str) -> str:
+    """判断发送方是否为平台机器人，是则返回原因，否则返回 None。
+
+    先按昵称匹配（最稳，文案改了也拦得住），再按话术兜底（昵称被改时还能命中）。
+    """
+    name = (send_user_name or "").strip()
+    text = (send_message or "").strip()
+
+    for ignored_name in IGNORED_SENDER_NAMES:
+        if ignored_name and ignored_name in name:
+            return f"发送方是平台机器人「{ignored_name}」"
+
+    for phrase in IGNORED_SENDER_PHRASES:
+        if phrase and phrase in text:
+            return f"消息是平台机器人话术「{phrase}」"
+
+    return None
+
+
 class ConnectionState(Enum):
     """WebSocket连接状态枚举"""
     DISCONNECTED = "disconnected"  # 未连接
@@ -9809,6 +9850,21 @@ class XianyuLive:
             if is_official_card_message(message_data):
                 # 官方卡片只承载平台状态（评价/收货通知等），不进入任何回复链路
                 logger.debug(f"跳过官方卡片消息，不生成回复: chat_id={chat_id}, item_id={item_id}")
+                return
+
+            # 平台自带的「卖家助理」等机器人不参与自动回复
+            bot_reason = detect_platform_bot(send_user_name, send_message)
+            if bot_reason:
+                self._add_reply_decision_log(
+                    message_data,
+                    **log_context,
+                    process_status="skipped",
+                    decision_reason="skip_platform_bot",
+                    reply_strategy="none",
+                    matched_keyword=bot_reason,
+                    send_status="unknown",
+                )
+                logger.info(f"[{msg_time}] 【{self.cookie_id}】{bot_reason}，跳过自动回复")
                 return
 
             from app.db_manager import db_manager
