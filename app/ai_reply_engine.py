@@ -29,6 +29,62 @@ class ReasoningBudgetExhausted(RuntimeError):
     """
 
 
+# -------------------- Markdown 清理 --------------------
+# 闲鱼聊天窗口不渲染 Markdown，模型输出的 **加粗**、# 标题、- 列表、
+# `代码` 之类会原样显示成一堆符号，必须转成纯文本再发出去。
+_MD_FENCE = re.compile(r"```[a-zA-Z0-9_+\-]*\n?(.*?)```", re.S)
+_MD_IMAGE = re.compile(r"!\[([^\]]*)\]\(([^)\s]+)[^)]*\)")
+_MD_LINK = re.compile(r"\[([^\]]+)\]\(([^)\s]+)[^)]*\)")
+_MD_HEADING = re.compile(r"(?m)^\s{0,3}#{1,6}\s*")
+_MD_HR = re.compile(r"(?m)^\s*([-*_])(?:\s*\1){2,}\s*$")
+_MD_QUOTE = re.compile(r"(?m)^\s{0,3}>\s?")
+_MD_BULLET = re.compile(r"(?m)^\s{0,3}[-*+]\s+")
+_MD_TABLE_SEP = re.compile(r"(?m)^\s*\|?[\s:\-|]{3,}\|?\s*$")
+
+
+def strip_markdown(text: str) -> str:
+    """把 Markdown 语法剥成纯文本，保留可读结构。
+
+    只处理聊天场景会遇到的轻量语法；宁可少剥也不要把正常文字吃掉。
+    """
+    if not text:
+        return text
+
+    s = text
+    # 代码块保留内容，去掉围栏
+    s = _MD_FENCE.sub(lambda m: m.group(1).strip(), s)
+    s = s.replace("```", "")
+    # 行内代码
+    s = re.sub(r"`([^`\n]+)`", r"\1", s)
+    # 图片 → 只留替代文字/链接
+    s = _MD_IMAGE.sub(lambda m: m.group(1) or m.group(2), s)
+    # 链接 → 文字（链接本身聊天框也不能点，避免噪音）
+    s = _MD_LINK.sub(lambda m: m.group(1), s)
+    # 标题、引用、分隔线
+    s = _MD_HEADING.sub("", s)
+    s = _MD_QUOTE.sub("", s)
+    s = _MD_HR.sub("", s)
+    # 表格分隔行删掉，单元格竖线换成空格
+    s = _MD_TABLE_SEP.sub("", s)
+    if s.count("|") >= 2:
+        s = re.sub(r"[ \t]*\|[ \t]*", " ", s)
+    # 无序列表 → 圆点
+    s = _MD_BULLET.sub("· ", s)
+    # 强调 / 删除线
+    s = re.sub(r"\*\*\*(.+?)\*\*\*", r"\1", s, flags=re.S)
+    s = re.sub(r"\*\*(.+?)\*\*", r"\1", s, flags=re.S)
+    s = re.sub(r"__(.+?)__", r"\1", s, flags=re.S)
+    s = re.sub(r"~~(.+?)~~", r"\1", s, flags=re.S)
+    # 斜体：中文字符在 Python 里也算 \w，所以这里只把 ASCII 字母数字当作单词边界，
+    # 否则「和*斜体*混排」这种紧贴中文的斜体会漏掉
+    s = re.sub(r"(?<![A-Za-z0-9*])\*(?!\s)([^*\n]+?)(?<!\s)\*(?![A-Za-z0-9*])", r"\1", s)
+    s = re.sub(r"(?<![A-Za-z0-9_])_(?!\s)([^_\n]+?)(?<!\s)_(?![A-Za-z0-9_])", r"\1", s)
+    # 兜底：清掉残留的成对星号与多余空格
+    s = s.replace("**", "").replace("__", "")
+    s = re.sub(r"[ \t]{2,}", " ", s)
+    return s.strip()
+
+
 class AIReplyEngine:
     """AI回复引擎"""
     
@@ -419,9 +475,10 @@ class AIReplyEngine:
         if not isinstance(reply, str):
             return None
 
-        # 先剥掉内联思维链，再做空白归一
+        # 先剥掉内联思维链，再把 Markdown 转成纯文本（聊天窗口不渲染 Markdown）
         stripped = self._THINK_BLOCK.sub(' ', reply)
         stripped = self._THINK_OPEN.sub(' ', stripped)
+        stripped = strip_markdown(stripped)
 
         normalized = re.sub(r'\s+', ' ', stripped).strip()
         normalized = normalized.strip('"\'`')
@@ -720,6 +777,8 @@ class AIReplyEngine:
 - 只能依据上述商品事实回答，不得编造库存、规格、物流或售后承诺。
 - 付款、发货、退款、收货和订单完成由系统订单状态与自动发货规则处理。
 - 未经系统确认，不得声称上述操作已成功，也不得要求买家重复付款。
+- 聊天窗口不渲染 Markdown：回复必须是纯文本，禁止 **加粗**、# 标题、- 列表、
+  `代码`、表格等任何 Markdown 标记，需要分点时用中文标点或换行。
 - 直接输出适合发送给买家的简短回复，不要解释规则。"""
 
                 messages = [
