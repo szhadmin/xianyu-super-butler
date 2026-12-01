@@ -294,6 +294,7 @@ build/
 !LICENSE.md
 !STAR_HISTORY.md
 !docs/*.md
+!deploy/*.md
 
 # 临时配置文件
 *.local.yml
